@@ -214,7 +214,7 @@ ___TEMPLATE_PARAMETERS___
   {
     "type": "GROUP",
     "name": "Regional Consent Defaults",
-    "displayName": "Regional Consent Defaults",
+    "displayName": "Regional Consent Defaults (GTM-first installs only)",
     "groupStyle": "ZIPPY_CLOSED",
     "subParams": [
       {
@@ -380,7 +380,7 @@ ___TEMPLATE_PARAMETERS___
             "isUnique": false
           }
         ],
-        "help": "Override consent defaults by region. Enter one or more comma-separated region codes, e.g. DE, NO or US-CA.",
+        "help": "Only used when GTM loads before the Enzuzo cookie banner. When the banner loads first, it sets Google's defaults from your Enzuzo region settings and these rows are ignored, so leave this empty if the banner loads first. Enter one or more comma-separated region codes, e.g. DE, NO or US-CA.",
         "newRowButtonText": "Override regional default"
       }
     ]
@@ -507,37 +507,40 @@ const getRegionalOverride = (override) => {
   return regionalOverride;
 };
 
-setDefaultConsentState(getDefaultConsentState());
+// Region-specific rows only: a catch-all row would beat the visitor's region everywhere.
+const applyRegionalOverrides = () => {
+  if (!data.regionalOverrides) {
+    return;
+  }
 
-// Apply the regional overrides at Consent Initialization (early, region-scoped)
-// AND expose the processed list so the cookiebar runtime can honor the
-// region-specific ones as the authoritative default (template > API precedence).
-const enzuzoRegionalOverrides = [];
-if (data.regionalOverrides) {
   for (const override of data.regionalOverrides) {
     const processed = getRegionalOverride(override);
-    // Only REGION-SPECIFIC overrides are applied at Consent Initialization. A
-    // no-region catch-all ranks BELOW the API region settings, so applying it
-    // globally here would wrongly beat a merchant's configured region defaults;
-    // it is still exposed below, but the cookiebar runtime ignores it.
     if (processed.region) {
       setDefaultConsentState(processed);
     }
-    enzuzoRegionalOverrides.push(processed);
   }
-}
-setInWindow('enzuzoGtmRegionalOverrides', enzuzoRegionalOverrides, true);
+};
 
-// A banner that loaded before GTM has already published its regional state;
-// use it as the default.
-const bannerConsent = copyFromWindow('enzuzoGtmConsentObj');
-if (bannerConsent) {
-  setDefaultConsentStateFromWindow(bannerConsent);
-}
+// Cookiebar loaded first publishes `enzuzoGtmBanner` and sends Google's consent
+// default and updates itself, before GTM loads. The template then sets nothing.
+// Without it (GTM first), the configured defaults apply.
+// Saved choices are never replayed from the banner's cookies.
+const setStartupDefaults = () => {
+  if (copyFromWindow('enzuzoGtmBanner')) {
+    return;
+  }
 
-// Saved choices are not replayed from the banner's cookies: only the banner
-// knows whether Consent Mode runs in the visitor's region, so the template
-// waits for its handoff and keeps its defaults until then.
+  setDefaultConsentState(getDefaultConsentState());
+  applyRegionalOverrides();
+
+  // A banner from before `enzuzoGtmBanner` that loaded first.
+  const bannerConsent = copyFromWindow('enzuzoGtmConsentObj');
+  if (bannerConsent) {
+    setDefaultConsentStateFromWindow(bannerConsent);
+  }
+};
+
+setStartupDefaults();
 
 if (!data.noScriptInject) {
   injectScript(data.scriptUrl);
@@ -683,7 +686,7 @@ ___WEB_PERMISSIONS___
                 "mapValue": [
                   {
                     "type": 1,
-                    "string": "enzuzoGtmRegionalOverrides"
+                    "string": "enzuzoGtmBanner"
                   },
                   {
                     "type": 8,
@@ -691,7 +694,7 @@ ___WEB_PERMISSIONS___
                   },
                   {
                     "type": 8,
-                    "boolean": true
+                    "boolean": false
                   },
                   {
                     "type": 8,
@@ -1262,7 +1265,6 @@ scenarios:
     assertThat(readyCalls).isEqualTo(['hook=function version=3']);
 - name: Banner default without the newer ad keys uses the template defaults
   code: |-
-    let defaults = [];
     mock('setDefaultConsentState', (state) => { defaults.push(state); });
     windowValues.enzuzoGtmConsentObj = {
       'ad_storage': 'denied',
@@ -1274,6 +1276,40 @@ scenarios:
     runCode(mockData);
 
     assertThat(defaults[defaults.length - 1].ad_user_data).isEqualTo('granted');
+- name: Banner first with Consent Mode off in the region sets no consent defaults
+  code: |-
+    mock('setDefaultConsentState', (state) => { defaults.push(state); });
+    windowValues.enzuzoGtmBanner = {consentMode: 'off'};
+    runCode(regionalData);
+
+    assertThat(defaults.length).isEqualTo(0);
+- name: Banner first with its state leaves the defaults to the banner
+  code: |-
+    mock('setDefaultConsentState', (state) => { defaults.push(state); });
+    windowValues.enzuzoGtmBanner = {consentMode: 'on'};
+    windowValues.enzuzoGtmConsentObj = granted();
+    runCode(regionalData);
+
+    assertThat(defaults.length).isEqualTo(0);
+- name: Banner first without a state yet leaves the defaults to the banner
+  code: |-
+    mock('setDefaultConsentState', (state) => { defaults.push(state); });
+    windowValues.enzuzoGtmBanner = {consentMode: 'on'};
+    runCode(regionalData);
+
+    assertThat(defaults.length).isEqualTo(0);
+- name: GTM first applies the region-specific rows after the configured defaults
+  code: |-
+    mock('setDefaultConsentState', (state) => { defaults.push(state); });
+    runCode(regionalData);
+
+    assertThat(defaults[1].region).isEqualTo(['DE']);
+- name: GTM first skips a regional row without a region
+  code: |-
+    mock('setDefaultConsentState', (state) => { defaults.push(state); });
+    runCode(regionalData);
+
+    assertThat(defaults.length).isEqualTo(2);
 setup: |-
   const getType = require('getType');
 
@@ -1283,9 +1319,29 @@ setup: |-
     default_ad_user_data: 'granted'
   };
 
+  const regionalRow = (region) => {
+    return {
+      region: region,
+      ad_storage: 'granted',
+      ad_user_data: 'granted',
+      ad_personalization: 'granted',
+      analytics_storage: 'granted',
+      personalization_storage: 'granted',
+      functionality_storage: 'granted',
+      security_storage: 'granted'
+    };
+  };
+
+  const regionalData = {
+    scriptUrl: mockData.scriptUrl,
+    noScriptInject: true,
+    regionalOverrides: [regionalRow('DE'), regionalRow('')]
+  };
+
   let windowValues = {};
   let pushed = [];
   let readyCalls = [];
+  let defaults = [];
 
   const granted = () => {
     return {

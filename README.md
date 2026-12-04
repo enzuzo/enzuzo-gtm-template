@@ -11,3 +11,12 @@ In the "Cookie Consent" section of Enzuzo, click on "Add To Website". Then, a te
 ```
 
 Copy the URL into the "Enzuzo Script URL" field in the template, and then use it as normal.
+### Loading order
+
+For the saved choice to reach Google's first request, load the Enzuzo cookie banner before GTM:
+
+1. Add the banner `<script>` (without `async` or `defer`) in `<head>`, above the GTM snippet.
+2. In the template, tick "Advanced > Do not automatically inject script".
+3. Leave "Regional Consent Defaults" empty.
+
+The banner then sends Google's consent default and updates itself, as gtag commands in `dataLayer`, from your Enzuzo region settings. Where Google Consent Mode is off for the visitor's region, it sends none. The template sets no defaults at all in this setup: its default consent fields and the regional table only apply when GTM loads before the banner. It still sets the developer ID, URL passthrough and ads data redaction.
