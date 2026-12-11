@@ -442,19 +442,24 @@ const getWaitForUpdateTime = () => {
    return data.waitForUpdateTime || 1000;
 };
 
+/**
+ * Reads a category before the banner has resolved consent.
+ *
+ * @param {string} name The legacy category cookie name.
+ * @returns {?boolean} The saved choice, favouring a denial if visible copies disagree.
+ */
 const getConsentCookie = (name) => {
   const values = getCookieValues(name);
-  
+  let granted = false;
   for (const v of values) {
-    if (v === 'true') {
-      return true;
-    }
     if (v === 'false') {
       return false;
     }
+    if (v === 'true') {
+      granted = true;
+    }
   }
-  
-  return null;
+  return granted ? true : null;
 };
 
 const getCookieConsentState = () => {
@@ -1130,7 +1135,33 @@ ___WEB_PERMISSIONS___
 
 ___TESTS___
 
-scenarios: []
+scenarios:
+- name: Conflicting cookies replay denial even when the grant is listed first
+  code: |-
+    let updates = [];
+    mock('getCookieValues', (name) => name === 'cookies-functional' ? ['true'] : ['true', 'false']);
+    mock('updateConsentState', (state) => { updates.push(state); });
+
+    runCode({noScriptInject: true});
+
+    assertThat(updates[0]).isEqualTo({
+      ad_storage: 'denied',
+      ad_user_data: 'denied',
+      ad_personalization: 'denied',
+      analytics_storage: 'denied',
+      personalization_storage: 'denied',
+      functionality_storage: 'granted',
+      security_storage: 'granted'
+    });
+- name: A single saved grant still replays normally
+  code: |-
+    let updates = [];
+    mock('getCookieValues', (name) => ['true']);
+    mock('updateConsentState', (state) => { updates.push(state); });
+
+    runCode({noScriptInject: true});
+
+    assertThat(updates[0].ad_storage).isEqualTo('granted');
 
 
 ___NOTES___
