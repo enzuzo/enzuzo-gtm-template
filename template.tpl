@@ -214,7 +214,7 @@ ___TEMPLATE_PARAMETERS___
   {
     "type": "GROUP",
     "name": "Regional Consent Defaults",
-    "displayName": "Regional Consent Defaults",
+    "displayName": "Regional Consent Defaults (GTM-first installs only)",
     "groupStyle": "ZIPPY_CLOSED",
     "subParams": [
       {
@@ -228,7 +228,7 @@ ___TEMPLATE_PARAMETERS___
               "name": "region",
               "displayName": "Region",
               "simpleValueType": true,
-              "valueHint": "US-CA"
+              "valueHint": "DE, NO or US-CA"
             },
             "isUnique": true
           },
@@ -380,7 +380,7 @@ ___TEMPLATE_PARAMETERS___
             "isUnique": false
           }
         ],
-        "help": "Override consent defaults by region here.",
+        "help": "Only used when GTM loads before the Enzuzo cookie banner. When the banner loads first, it sets Google's defaults from your Enzuzo region settings and these rows are ignored, so leave this empty if the banner loads first. Enter one or more comma-separated region codes, e.g. DE, NO or US-CA.",
         "newRowButtonText": "Override regional default"
       }
     ]
@@ -390,7 +390,6 @@ ___TEMPLATE_PARAMETERS___
 
 ___SANDBOXED_JS_FOR_WEB_TEMPLATE___
 
-const log = require('logToConsole');
 const setDefaultConsentState = require('setDefaultConsentState');
 const updateConsentState = require('updateConsentState');
 const setInWindow = require('setInWindow');
@@ -398,7 +397,7 @@ const copyFromWindow = require('copyFromWindow');
 const injectScript = require('injectScript');
 const gtagSet = require('gtagSet');
 const createQueue = require('createQueue');
-const getCookieValues = require('getCookieValues');
+const callInWindow = require('callInWindow');
 
 const dataLayerPush = createQueue('dataLayer');
 
@@ -424,54 +423,55 @@ const isConsentEqual = (lhs, rhs) => {
 
 let lastConsent = null;
 
-const ezUpdateConsentState = (consentState) => {
-  const isDuplicate = (lastConsent !== null && isConsentEqual(lastConsent, consentState));
-  if (consentState && !isDuplicate) {
-    updateConsentState(consentState);
-    dataLayerPush({'event': 'enzuzo_consent_update'});
-    lastConsent = consentState;
+// Called with no arguments (v1/v2 banners, manual calls), applies the banner's
+// state and pushes `enzuzo_consent_update` when it changed. Called with
+// `{emitEvent: false}` (v3+ banners), applies it and leaves the push to the
+// banner. Returns whether the state changed, i.e. is due for an event.
+const consentFromWindow = (options) => {
+  const consentState = copyFromWindow('enzuzoGtmConsentObj');
+  if (!consentState || (lastConsent !== null && isConsentEqual(lastConsent, consentState))) {
+    return false;
   }
+
+  updateConsentState(consentState);
+  lastConsent = consentState;
+
+  const bannerEmits = options && options.emitEvent === false;
+  if (!bannerEmits) {
+    dataLayerPush({'event': 'enzuzo_consent_update'});
+  }
+
+  return true;
 };
 
-const setConsentStateFromWindow = () => {
-  const consentState = copyFromWindow('enzuzoGtmConsentObj');
-  ezUpdateConsentState(consentState);
+// A banner that ran before it knew the template version leaves out
+// `ad_user_data` and `ad_personalization`; those fall back to the template's
+// configured defaults.
+const setDefaultConsentStateFromWindow = (consentDefaults) => {
+  if (consentDefaults) {
+    const templateDefaults = getDefaultConsentState();
+    setDefaultConsentState({
+      'ad_storage': consentDefaults.ad_storage || templateDefaults.ad_storage,
+      'ad_user_data': consentDefaults.ad_user_data || templateDefaults.ad_user_data,
+      'ad_personalization': consentDefaults.ad_personalization || templateDefaults.ad_personalization,
+      'analytics_storage': consentDefaults.analytics_storage || templateDefaults.analytics_storage,
+      'personalization_storage': consentDefaults.personalization_storage || templateDefaults.personalization_storage,
+      'functionality_storage': consentDefaults.functionality_storage || templateDefaults.functionality_storage,
+      'security_storage': consentDefaults.security_storage || templateDefaults.security_storage,
+      'wait_for_update': getWaitForUpdateTime()
+    });
+  }
 };
 
 const getWaitForUpdateTime = () => {
-   return data.waitForUpdateTime || 1000;
+   return data.waitForUpdate || data.waitForUpdateTime || 1000;
 };
 
-const getConsentCookie = (name) => {
-  const values = getCookieValues(name);
-  
-  for (const v of values) {
-    if (v === 'true') {
-      return true;
-    }
-    if (v === 'false') {
-      return false;
-    }
-  }
-  
-  return null;
-};
-
-const getCookieConsentState = () => {
-  const functional = getConsentCookie('cookies-functional') ? 'granted' : 'denied';
-  const marketing = getConsentCookie('cookies-marketing') ? 'granted' : 'denied';
-  const analytics = getConsentCookie('cookies-analytics') ? 'granted' : 'denied';
-  const preferences = getConsentCookie('cookies-preferences') ? 'granted' : 'denied';
-  
-   return {
-    'ad_storage': marketing,
-    'ad_user_data': marketing,
-    'ad_personalization': marketing,
-    'analytics_storage': analytics,
-    'personalization_storage': preferences,
-    'functionality_storage': functional,
-    'security_storage': functional
-   };
+const splitInput = (input) => {
+  if (!input) return [];
+  return input.split(',')
+    .map(entry => entry.trim())
+    .filter(entry => entry.length !== 0);
 };
 
 const getDefaultConsentState = () => {
@@ -488,7 +488,8 @@ const getDefaultConsentState = () => {
 };
 
 const getRegionalOverride = (override) => {
-   return {
+  const region = splitInput(override.region);
+  const regionalOverride = {
     'ad_storage': override.ad_storage,
     'ad_user_data': override.ad_user_data,
     'ad_personalization': override.ad_personalization,
@@ -496,37 +497,70 @@ const getRegionalOverride = (override) => {
     'personalization_storage': override.personalization_storage,
     'functionality_storage': override.functionality_storage,
     'security_storage': override.security_storage,
-    'region': [override.region],
     'wait_for_update': getWaitForUpdateTime()
   };
+
+  if (region.length > 0) {
+    regionalOverride.region = region;
+  }
+
+  return regionalOverride;
 };
 
-setDefaultConsentState(getDefaultConsentState());
-
-if (data.regionalOverrides) {
-  for (const override of data.regionalOverrides) {
-    setDefaultConsentState(getRegionalOverride(override));
+// Region-specific rows only: a catch-all row would beat the visitor's region everywhere.
+const applyRegionalOverrides = () => {
+  if (!data.regionalOverrides) {
+    return;
   }
-}
 
-const cookieConsentPresent = getConsentCookie('cookies-functional') !== null;
-if (cookieConsentPresent) {
-  ezUpdateConsentState(getCookieConsentState());
-}
+  for (const override of data.regionalOverrides) {
+    const processed = getRegionalOverride(override);
+    if (processed.region) {
+      setDefaultConsentState(processed);
+    }
+  }
+};
+
+// Cookiebar loaded first publishes `enzuzoGtmBanner` and sends Google's consent
+// default and updates itself, before GTM loads. The template then sets nothing.
+// Without it (GTM first), the configured defaults apply.
+// Saved choices are never replayed from the banner's cookies.
+const setStartupDefaults = () => {
+  if (copyFromWindow('enzuzoGtmBanner')) {
+    return;
+  }
+
+  setDefaultConsentState(getDefaultConsentState());
+  applyRegionalOverrides();
+
+  // A banner from before `enzuzoGtmBanner` that loaded first.
+  const bannerConsent = copyFromWindow('enzuzoGtmConsentObj');
+  if (bannerConsent) {
+    setDefaultConsentStateFromWindow(bannerConsent);
+  }
+};
+
+setStartupDefaults();
 
 if (!data.noScriptInject) {
   injectScript(data.scriptUrl);
 }
 
-setInWindow('enzuzoGtmConsent', () => {
-  setConsentStateFromWindow();
+setInWindow('enzuzoGtmConsent', consentFromWindow);
+
+setInWindow('enzuzoGtmSetDefaults', (consentDefaults) => {
+  setDefaultConsentStateFromWindow(consentDefaults);
 });
 
-setInWindow('enzuzoGtmTemplateVersion', 2);
+setInWindow('enzuzoGtmTemplateVersion', 3);
 
 setInWindow('enzuzoGtmFireEvent', (s) => {
   dataLayerPush({'event': s});
 });
+
+// The hook and version are set first: a banner that loaded earlier checks both
+// when told the template is ready.
+callInWindow('enzuzoGtmTemplateReady');
 
 gtagSet('developer_id.dNTg2Nz', true);
 gtagSet('url_passthrough', data.urlPassthrough);
@@ -539,27 +573,6 @@ data.gtmOnSuccess();
 ___WEB_PERMISSIONS___
 
 [
-  {
-    "instance": {
-      "key": {
-        "publicId": "logging",
-        "versionId": "1"
-      },
-      "param": [
-        {
-          "key": "environments",
-          "value": {
-            "type": 1,
-            "string": "debug"
-          }
-        }
-      ]
-    },
-    "clientAnnotations": {
-      "isEditedByUser": true
-    },
-    "isRequired": true
-  },
   {
     "instance": {
       "key": {
@@ -595,7 +608,124 @@ ___WEB_PERMISSIONS___
                 "mapValue": [
                   {
                     "type": 1,
+                    "string": "enzuzoGtmTemplateReady"
+                  },
+                  {
+                    "type": 8,
+                    "boolean": true
+                  },
+                  {
+                    "type": 8,
+                    "boolean": false
+                  },
+                  {
+                    "type": 8,
+                    "boolean": true
+                  }
+                ]
+              },
+              {
+                "type": 3,
+                "mapKey": [
+                  {
+                    "type": 1,
+                    "string": "key"
+                  },
+                  {
+                    "type": 1,
+                    "string": "read"
+                  },
+                  {
+                    "type": 1,
+                    "string": "write"
+                  },
+                  {
+                    "type": 1,
+                    "string": "execute"
+                  }
+                ],
+                "mapValue": [
+                  {
+                    "type": 1,
                     "string": "enzuzoGtmConsent"
+                  },
+                  {
+                    "type": 8,
+                    "boolean": true
+                  },
+                  {
+                    "type": 8,
+                    "boolean": true
+                  },
+                  {
+                    "type": 8,
+                    "boolean": true
+                  }
+                ]
+              },
+              {
+                "type": 3,
+                "mapKey": [
+                  {
+                    "type": 1,
+                    "string": "key"
+                  },
+                  {
+                    "type": 1,
+                    "string": "read"
+                  },
+                  {
+                    "type": 1,
+                    "string": "write"
+                  },
+                  {
+                    "type": 1,
+                    "string": "execute"
+                  }
+                ],
+                "mapValue": [
+                  {
+                    "type": 1,
+                    "string": "enzuzoGtmBanner"
+                  },
+                  {
+                    "type": 8,
+                    "boolean": true
+                  },
+                  {
+                    "type": 8,
+                    "boolean": false
+                  },
+                  {
+                    "type": 8,
+                    "boolean": false
+                  }
+                ]
+              },
+              {
+                "type": 3,
+                "mapKey": [
+                  {
+                    "type": 1,
+                    "string": "key"
+                  },
+                  {
+                    "type": 1,
+                    "string": "read"
+                  },
+                  {
+                    "type": 1,
+                    "string": "write"
+                  },
+                  {
+                    "type": 1,
+                    "string": "execute"
+                  }
+                ],
+                "mapValue": [
+                  {
+                    "type": 1,
+                    "string": "enzuzoGtmSetDefaults"
                   },
                   {
                     "type": 8,
@@ -1079,58 +1209,161 @@ ___WEB_PERMISSIONS___
       "isEditedByUser": true
     },
     "isRequired": true
-  },
-  {
-    "instance": {
-      "key": {
-        "publicId": "get_cookies",
-        "versionId": "1"
-      },
-      "param": [
-        {
-          "key": "cookieAccess",
-          "value": {
-            "type": 1,
-            "string": "specific"
-          }
-        },
-        {
-          "key": "cookieNames",
-          "value": {
-            "type": 2,
-            "listItem": [
-              {
-                "type": 1,
-                "string": "cookies-analytics"
-              },
-              {
-                "type": 1,
-                "string": "cookies-functional"
-              },
-              {
-                "type": 1,
-                "string": "cookies-marketing"
-              },
-              {
-                "type": 1,
-                "string": "cookies-preferences"
-              }
-            ]
-          }
-        }
-      ]
-    },
-    "clientAnnotations": {
-      "isEditedByUser": true
-    },
-    "isRequired": true
   }
 ]
 
 
 ___TESTS___
 
-scenarios: []
+scenarios:
+- name: Banner call with emitEvent false reports a new state as due
+  code: |-
+    runCode(mockData);
+    windowValues.enzuzoGtmConsentObj = granted();
+
+    assertThat(windowValues.enzuzoGtmConsent({emitEvent: false})).isTrue();
+- name: Banner call with emitEvent false leaves the event to the banner
+  code: |-
+    runCode(mockData);
+    windowValues.enzuzoGtmConsentObj = granted();
+    windowValues.enzuzoGtmConsent({emitEvent: false});
+
+    assertThat(pushed.length).isEqualTo(0);
+- name: Banner call with emitEvent false reports a repeated state as not due
+  code: |-
+    runCode(mockData);
+    windowValues.enzuzoGtmConsentObj = granted();
+    windowValues.enzuzoGtmConsent({emitEvent: false});
+    windowValues.enzuzoGtmConsentObj = granted();
+
+    assertThat(windowValues.enzuzoGtmConsent({emitEvent: false})).isFalse();
+- name: Call with no arguments pushes the consent update event
+  code: |-
+    runCode(mockData);
+    windowValues.enzuzoGtmConsentObj = granted();
+    windowValues.enzuzoGtmConsent();
+
+    assertThat(pushed).isEqualTo([{'event': 'enzuzo_consent_update'}]);
+- name: Call with no arguments repeated with the same state pushes one event
+  code: |-
+    runCode(mockData);
+    windowValues.enzuzoGtmConsentObj = granted();
+    windowValues.enzuzoGtmConsent();
+    windowValues.enzuzoGtmConsentObj = granted();
+    windowValues.enzuzoGtmConsent();
+
+    assertThat(pushed.length).isEqualTo(1);
+- name: Startup applies no consent update before the banner hands over
+  code: |-
+    runCode(mockData);
+
+    assertApi('updateConsentState').wasNotCalled();
+- name: Template reports ready after its hook and version are set
+  code: |-
+    runCode(mockData);
+
+    assertThat(readyCalls).isEqualTo(['hook=function version=3']);
+- name: Banner default without the newer ad keys uses the template defaults
+  code: |-
+    mock('setDefaultConsentState', (state) => { defaults.push(state); });
+    windowValues.enzuzoGtmConsentObj = {
+      'ad_storage': 'denied',
+      'analytics_storage': 'denied',
+      'personalization_storage': 'denied',
+      'functionality_storage': 'granted',
+      'security_storage': 'granted'
+    };
+    runCode(mockData);
+
+    assertThat(defaults[defaults.length - 1].ad_user_data).isEqualTo('granted');
+- name: Banner first with Consent Mode off in the region sets no consent defaults
+  code: |-
+    mock('setDefaultConsentState', (state) => { defaults.push(state); });
+    windowValues.enzuzoGtmBanner = {consentMode: 'off'};
+    runCode(regionalData);
+
+    assertThat(defaults.length).isEqualTo(0);
+- name: Banner first with its state leaves the defaults to the banner
+  code: |-
+    mock('setDefaultConsentState', (state) => { defaults.push(state); });
+    windowValues.enzuzoGtmBanner = {consentMode: 'on'};
+    windowValues.enzuzoGtmConsentObj = granted();
+    runCode(regionalData);
+
+    assertThat(defaults.length).isEqualTo(0);
+- name: Banner first without a state yet leaves the defaults to the banner
+  code: |-
+    mock('setDefaultConsentState', (state) => { defaults.push(state); });
+    windowValues.enzuzoGtmBanner = {consentMode: 'on'};
+    runCode(regionalData);
+
+    assertThat(defaults.length).isEqualTo(0);
+- name: GTM first applies the region-specific rows after the configured defaults
+  code: |-
+    mock('setDefaultConsentState', (state) => { defaults.push(state); });
+    runCode(regionalData);
+
+    assertThat(defaults[1].region).isEqualTo(['DE']);
+- name: GTM first skips a regional row without a region
+  code: |-
+    mock('setDefaultConsentState', (state) => { defaults.push(state); });
+    runCode(regionalData);
+
+    assertThat(defaults.length).isEqualTo(2);
+setup: |-
+  const getType = require('getType');
+
+  const mockData = {
+    scriptUrl: 'https://app.enzuzo.com/scripts/cookiebar/00000000-0000-0000-0000-000000000000',
+    noScriptInject: true,
+    default_ad_user_data: 'granted'
+  };
+
+  const regionalRow = (region) => {
+    return {
+      region: region,
+      ad_storage: 'granted',
+      ad_user_data: 'granted',
+      ad_personalization: 'granted',
+      analytics_storage: 'granted',
+      personalization_storage: 'granted',
+      functionality_storage: 'granted',
+      security_storage: 'granted'
+    };
+  };
+
+  const regionalData = {
+    scriptUrl: mockData.scriptUrl,
+    noScriptInject: true,
+    regionalOverrides: [regionalRow('DE'), regionalRow('')]
+  };
+
+  let windowValues = {};
+  let pushed = [];
+  let readyCalls = [];
+  let defaults = [];
+
+  const granted = () => {
+    return {
+      'ad_storage': 'granted',
+      'ad_user_data': 'granted',
+      'ad_personalization': 'granted',
+      'analytics_storage': 'granted',
+      'personalization_storage': 'granted',
+      'functionality_storage': 'granted',
+      'security_storage': 'granted'
+    };
+  };
+
+  mock('setInWindow', (key, value) => {
+    windowValues[key] = value;
+    return true;
+  });
+  mock('copyFromWindow', (key) => windowValues[key]);
+  mock('callInWindow', (key) => {
+    readyCalls.push('hook=' + getType(windowValues.enzuzoGtmConsent) + ' version=' + windowValues.enzuzoGtmTemplateVersion);
+  });
+  mock('createQueue', () => (item) => { pushed.push(item); });
 
 
 ___NOTES___
