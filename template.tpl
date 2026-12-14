@@ -423,11 +423,11 @@ const isConsentEqual = (lhs, rhs) => {
 
 let lastConsent = null;
 
-// Called with no arguments (v1/v2 banners, manual calls), applies the banner's
-// state and pushes `enzuzo_consent_update` when it changed. Called with
-// `{emitEvent: false}` (v3+ banners), applies it and leaves the push to the
-// banner. Returns whether the state changed, i.e. is due for an event.
-const consentFromWindow = (options) => {
+// Applies the banner's state when it changed. The banner pushes
+// `enzuzo_consent_update` itself, so a merchant's manual call can't fire it
+// twice; the `{emitEvent: false}` the banner passes is accepted and ignored.
+// Returns whether the state changed.
+const consentFromWindow = () => {
   const consentState = copyFromWindow('enzuzoGtmConsentObj');
   if (!consentState || (lastConsent !== null && isConsentEqual(lastConsent, consentState))) {
     return false;
@@ -435,11 +435,6 @@ const consentFromWindow = (options) => {
 
   updateConsentState(consentState);
   lastConsent = consentState;
-
-  const bannerEmits = options && options.emitEvent === false;
-  if (!bannerEmits) {
-    dataLayerPush({'event': 'enzuzo_consent_update'});
-  }
 
   return true;
 };
@@ -1237,22 +1232,20 @@ scenarios:
     windowValues.enzuzoGtmConsentObj = granted();
 
     assertThat(windowValues.enzuzoGtmConsent({emitEvent: false})).isFalse();
-- name: Call with no arguments pushes the consent update event
+- name: Manual call with no arguments leaves the event to the banner
   code: |-
     runCode(mockData);
     windowValues.enzuzoGtmConsentObj = granted();
     windowValues.enzuzoGtmConsent();
 
-    assertThat(pushed).isEqualTo([{'event': 'enzuzo_consent_update'}]);
-- name: Call with no arguments repeated with the same state pushes one event
+    assertThat(pushed.length).isEqualTo(0);
+- name: Manual call with no arguments applies the banner's state
   code: |-
     runCode(mockData);
     windowValues.enzuzoGtmConsentObj = granted();
     windowValues.enzuzoGtmConsent();
-    windowValues.enzuzoGtmConsentObj = granted();
-    windowValues.enzuzoGtmConsent();
 
-    assertThat(pushed.length).isEqualTo(1);
+    assertApi('updateConsentState').wasCalled();
 - name: Startup applies no consent update before the banner hands over
   code: |-
     runCode(mockData);
