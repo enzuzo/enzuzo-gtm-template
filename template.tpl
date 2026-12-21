@@ -398,8 +398,16 @@ const injectScript = require('injectScript');
 const gtagSet = require('gtagSet');
 const createQueue = require('createQueue');
 const callInWindow = require('callInWindow');
+const getCookieValues = require('getCookieValues');
 
 const dataLayerPush = createQueue('dataLayer');
+
+// The banner's saved category cookies and the Google keys each one decides.
+const SAVED_CHOICES = [
+  {cookie: 'cookies-marketing', keys: ['ad_storage', 'ad_user_data', 'ad_personalization']},
+  {cookie: 'cookies-analytics', keys: ['analytics_storage']},
+  {cookie: 'cookies-preferences', keys: ['personalization_storage']}
+];
 
 const CONSENT_KEYS = [
   'ad_storage',
@@ -516,10 +524,32 @@ const applyRegionalOverrides = () => {
   }
 };
 
+/**
+ * Sends Google the categories a returning visitor saved as declined, before the banner loads.
+ * Saved grants wait for the banner, which may hold a newer choice; a denial in any copy of a cookie wins.
+ */
+const replaySavedDenials = () => {
+  const denied = {};
+  let hasDenial = false;
+
+  for (const choice of SAVED_CHOICES) {
+    if (getCookieValues(choice.cookie).indexOf('false') !== -1) {
+      for (const key of choice.keys) {
+        denied[key] = 'denied';
+      }
+      hasDenial = true;
+    }
+  }
+
+  if (hasDenial) {
+    updateConsentState(denied);
+  }
+};
+
 // Cookiebar loaded first publishes `enzuzoGtmBanner` and sends Google's consent
 // default and updates itself, before GTM loads. The template then sets nothing.
-// Without it (GTM first), the configured defaults apply.
-// Saved choices are never replayed from the banner's cookies.
+// Without it (GTM first), the configured defaults apply, and saved denials are
+// replayed so a granted default or regional row can't run ahead of them.
 const setStartupDefaults = () => {
   if (copyFromWindow('enzuzoGtmBanner')) {
     return;
@@ -536,6 +566,7 @@ const setStartupDefaults = () => {
 
   setDefaultConsentState(getDefaultConsentState());
   applyRegionalOverrides();
+  replaySavedDenials();
 };
 
 setStartupDefaults();
@@ -1207,6 +1238,47 @@ ___WEB_PERMISSIONS___
       "isEditedByUser": true
     },
     "isRequired": true
+  },
+  {
+    "instance": {
+      "key": {
+        "publicId": "get_cookies",
+        "versionId": "1"
+      },
+      "param": [
+        {
+          "key": "cookieAccess",
+          "value": {
+            "type": 1,
+            "string": "specific"
+          }
+        },
+        {
+          "key": "cookieNames",
+          "value": {
+            "type": 2,
+            "listItem": [
+              {
+                "type": 1,
+                "string": "cookies-analytics"
+              },
+              {
+                "type": 1,
+                "string": "cookies-marketing"
+              },
+              {
+                "type": 1,
+                "string": "cookies-preferences"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "clientAnnotations": {
+      "isEditedByUser": true
+    },
+    "isRequired": true
   }
 ]
 
@@ -1313,6 +1385,39 @@ scenarios:
     runCode(regionalData);
 
     assertThat(defaults.length).isEqualTo(2);
+- name: GTM first with a saved marketing denial and a granted regional row > denies the ad keys before the banner loads
+  code: |-
+    let updates = [];
+    mock('getCookieValues', (name) => name === 'cookies-marketing' ? ['false'] : ['true']);
+    mock('updateConsentState', (state) => { updates.push(state); });
+    runCode(regionalData);
+
+    assertThat(updates).isEqualTo([{
+      'ad_storage': 'denied',
+      'ad_user_data': 'denied',
+      'ad_personalization': 'denied'
+    }]);
+- name: GTM first with conflicting copies of the marketing cookie > denies the ad keys
+  code: |-
+    let updates = [];
+    mock('getCookieValues', (name) => name === 'cookies-marketing' ? ['true', 'false'] : []);
+    mock('updateConsentState', (state) => { updates.push(state); });
+    runCode(regionalData);
+
+    assertThat(updates[0].ad_storage).isEqualTo('denied');
+- name: GTM first with only saved grants > leaves them to the banner
+  code: |-
+    mock('getCookieValues', (name) => ['true']);
+    runCode(regionalData);
+
+    assertApi('updateConsentState').wasNotCalled();
+- name: Banner first with a saved denial > leaves consent to the banner
+  code: |-
+    mock('getCookieValues', (name) => ['false']);
+    windowValues.enzuzoGtmBanner = {consentMode: 'on'};
+    runCode(regionalData);
+
+    assertApi('updateConsentState').wasNotCalled();
 setup: |-
   const getType = require('getType');
 
