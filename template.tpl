@@ -525,14 +525,17 @@ const setStartupDefaults = () => {
     return;
   }
 
-  setDefaultConsentState(getDefaultConsentState());
-  applyRegionalOverrides();
-
-  // A banner from before `enzuzoGtmBanner` that loaded first.
+  // A banner that loaded first without `enzuzoGtmBanner` (older, or automatic
+  // updates off) has already resolved the visitor's region and choices. Regional
+  // rows would beat its state, so they are skipped.
   const bannerConsent = copyFromWindow('enzuzoGtmConsentObj');
   if (bannerConsent) {
     setDefaultConsentStateFromWindow(bannerConsent);
+    return;
   }
+
+  setDefaultConsentState(getDefaultConsentState());
+  applyRegionalOverrides();
 };
 
 setStartupDefaults();
@@ -1291,6 +1294,13 @@ scenarios:
     runCode(regionalData);
 
     assertThat(defaults.length).isEqualTo(0);
+- name: Banner first without the marker and with a regional row > leaves the regional rows out
+  code: |-
+    mock('setDefaultConsentState', (state) => { defaults.push(state); });
+    windowValues.enzuzoGtmConsentObj = granted();
+    runCode(regionalData);
+
+    assertThat(defaults.length).isEqualTo(1);
 - name: GTM first applies the region-specific rows after the configured defaults
   code: |-
     mock('setDefaultConsentState', (state) => { defaults.push(state); });
