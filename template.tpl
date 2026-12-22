@@ -593,7 +593,10 @@ callInWindow('enzuzoGtmTemplateReady');
 
 gtagSet('developer_id.dNTg2Nz', true);
 gtagSet('url_passthrough', data.urlPassthrough);
-gtagSet('ads_data_redaction', data.adRedaction);
+// Only ever turned on here: sending `false` would undo the redaction the banner sets.
+if (data.adRedaction) {
+  gtagSet('ads_data_redaction', true);
+}
 
 // Call data.gtmOnSuccess when the tag is finished.
 data.gtmOnSuccess();
@@ -1418,6 +1421,22 @@ scenarios:
     runCode(regionalData);
 
     assertApi('updateConsentState').wasNotCalled();
+- name: Ads data redaction unticked > leaves the banner's redaction setting alone
+  code: |-
+    let settings = [];
+    mock('gtagSet', (key, value) => { settings.push(key); });
+    mockData.adRedaction = false;
+    runCode(mockData);
+
+    assertThat(settings.indexOf('ads_data_redaction')).isEqualTo(-1);
+- name: Ads data redaction ticked > turns redaction on
+  code: |-
+    let settings = {};
+    mock('gtagSet', (key, value) => { settings[key] = value; });
+    mockData.adRedaction = true;
+    runCode(mockData);
+
+    assertThat(settings.ads_data_redaction).isTrue();
 setup: |-
   const getType = require('getType');
 
