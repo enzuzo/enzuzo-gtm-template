@@ -23,4 +23,6 @@ The banner then sends Google's consent default and updates itself, as gtag comma
 
 When GTM loads first, including when the template injects the banner itself, the template applies its default consent fields and regional rows. It then reads the banner's saved category cookies and denies any category a returning visitor declined, so a granted default or regional row can't run ahead of that choice while the banner loads. Saved acceptances wait for the banner, which may hold a newer choice.
 
+Keep automatic Google consent updates on in Enzuzo if your tags wait for `enzuzo_gcm_tag_ready` or `enzuzoGcmTag.ready`. With updates off, the banner never sends that signal, so those tags don't run even after a visitor accepts. Basic Google Consent Mode needs this too.
+
 The template only supports GTM's standard `dataLayer`. If your GTM snippet uses a renamed data layer, the banner's consent signals don't reach the container, so don't use version 3 there.
