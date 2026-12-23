@@ -1,6 +1,8 @@
 homepage: "https://enzuzo.com"
 documentation: "https://help.enzuzo.com/en/articles/8340663-google-tag-manager-configuration"
 versions:
+  - sha: 21357d1b3c3413d8aa822655bb76da5f61a45d9e
+    changeNotes: Improve consent handling and regional support.
   - sha: 2c6fb5e727ac6ebf0a806bd98f3dc81c6821d4fa
     changeNotes: Add function to fire arbitrary events
   - sha: 1eac9808cf52860a14cedda3a2ebd41b8a976cec
